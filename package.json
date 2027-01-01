@@ -1,6 +1,6 @@
 {
   "name": "cloud-pricing",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Find and compare cloud server prices from your terminal, and see what a Terraform change costs per month.",
   "license": "MIT",
   "homepage": "https://cloud-pricing.undefined83.com",

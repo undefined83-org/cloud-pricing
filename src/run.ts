@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { API_ORIGIN, type Offer } from './generated/openapi-types.ts';
-import { ApiRequestError, DEFAULT_TIMEOUT_MS, fetchOffers } from './api.ts';
+import { ApiRequestError, callerOf, DEFAULT_TIMEOUT_MS, fetchOffers } from './api.ts';
 import {
   apiSizeForLimit,
   parseCli,
@@ -145,7 +145,7 @@ async function resolvePlan(
 
   let response;
   try {
-    response = await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs });
+    response = await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
   } catch (err) {
     if (rejects(err, 'prov')) {
       return { missing: `${target.raw} (unknown provider "${target.provider}")` };
@@ -173,7 +173,7 @@ async function resolvePlan(
 async function findOffers(cmd: Wanted, io: CliIo): Promise<OffersResponse> {
   const params = buildFindParams(cmd);
   try {
-    return await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs });
+    return await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
   } catch (err) {
     // The API answers with every valid id (about 300); one line of help is more useful.
     if (rejects(err, 'loc')) {
@@ -310,7 +310,7 @@ async function loadTerraformPlan(file: string): Promise<ParsedPlan> {
 
 async function executeDiff(cmd: DiffCommand, io: CliIo): Promise<number> {
   const plan = await loadTerraformPlan(cmd.file);
-  const report = await pricePlanDiff(plan, { origin: io.origin, timeoutMs: io.timeoutMs });
+  const report = await pricePlanDiff(plan, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
   if (cmd.json) {
     io.stdout(`${JSON.stringify(buildDiffJson(report, io.origin), null, 2)}\n`);
   } else if (cmd.markdown) {

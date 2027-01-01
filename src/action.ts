@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { USER_AGENT } from './api.ts';
+import { ACTION_ENV, USER_AGENT } from './api.ts';
 import { escapeMarkdown, sanitizeTerminal } from './render-diff.ts';
 
 export const COMMENT_MARKER = '<!-- cloud-pricing-diff -->';
@@ -38,6 +38,7 @@ function defaultCliPath(): string {
 function defaultRunDiff(cliPath: string, planPath: string): Promise<DiffExecResult> {
   const childEnv: Record<string, string | undefined> = { ...process.env };
   delete childEnv.GITHUB_TOKEN;
+  childEnv[ACTION_ENV] = '1';
   return new Promise((done) => {
     execFile(
       process.execPath,

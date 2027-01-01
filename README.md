@@ -171,7 +171,9 @@ Inputs:
 - Every result links to its matching offer page on `cloud-pricing.undefined83.com`.
 - Plain text fits 80 columns and disables ANSI colour when stdout is not a TTY or
   `NO_COLOR` is set.
-- Sends `User-Agent: cloud-pricing/<version>` with a 15-second timeout and no retries.
+- Sends `User-Agent: cloud-pricing/<version> (<where>)` with a 15-second timeout and no
+  retries. `<where>` is `terminal`, `script`, `ci` or `action`, so that we can count people's
+  use apart from automated runs. Nothing else about you or your machine is sent.
 
 ## Exit codes
 

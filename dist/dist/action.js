@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { USER_AGENT } from "./api.js";
+import { ACTION_ENV, USER_AGENT } from "./api.js";
 import { escapeMarkdown, sanitizeTerminal } from "./render-diff.js";
 export const COMMENT_MARKER = '<!-- cloud-pricing-diff -->';
 const MAX_COMMENT_CHARS = 65_000;
@@ -18,6 +18,7 @@ function defaultCliPath() {
 function defaultRunDiff(cliPath, planPath) {
     const childEnv = { ...process.env };
     delete childEnv.GITHUB_TOKEN;
+    childEnv[ACTION_ENV] = '1';
     return new Promise((done) => {
         execFile(process.execPath, [cliPath, 'diff', planPath, '--markdown'], { env: childEnv, maxBuffer: 10 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
             if (!err) {

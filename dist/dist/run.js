@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { API_ORIGIN } from "./generated/openapi-types.js";
-import { ApiRequestError, DEFAULT_TIMEOUT_MS, fetchOffers } from "./api.js";
+import { ApiRequestError, callerOf, DEFAULT_TIMEOUT_MS, fetchOffers } from "./api.js";
 import { apiSizeForLimit, parseCli, UsageError, } from "./args.js";
 import { pricePlanDiff } from "./diff.js";
 import { compareDecimal, offerIpv4Kind, offerMonthlyTotal, typeSlug } from "./format-money.js";
@@ -105,7 +105,7 @@ async function resolvePlan(target, io) {
     params.set('size', '500');
     let response;
     try {
-        response = await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs });
+        response = await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
     }
     catch (err) {
         if (rejects(err, 'prov')) {
@@ -129,7 +129,7 @@ async function resolvePlan(target, io) {
 async function findOffers(cmd, io) {
     const params = buildFindParams(cmd);
     try {
-        return await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs });
+        return await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
     }
     catch (err) {
         // The API answers with every valid id (about 300); one line of help is more useful.
@@ -266,7 +266,7 @@ async function loadTerraformPlan(file) {
 }
 async function executeDiff(cmd, io) {
     const plan = await loadTerraformPlan(cmd.file);
-    const report = await pricePlanDiff(plan, { origin: io.origin, timeoutMs: io.timeoutMs });
+    const report = await pricePlanDiff(plan, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
     if (cmd.json) {
         io.stdout(`${JSON.stringify(buildDiffJson(report, io.origin), null, 2)}\n`);
     }

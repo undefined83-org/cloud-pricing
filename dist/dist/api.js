@@ -2,6 +2,16 @@ import { API_ORIGIN, VERSION } from "./generated/openapi-types.js";
 import { extractApiError, parseOffersResponse, UnexpectedBodyError } from "./validate.js";
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const USER_AGENT = `cloud-pricing/${VERSION}`;
+/** Set by the GitHub Action for the command it starts. */
+export const ACTION_ENV = 'CLOUD_PRICING_ACTION';
+/** Where the command runs, sent with the version so that we can tell people's use from automated runs. */
+export function callerOf(env, isTTY) {
+    if (env[ACTION_ENV] === '1')
+        return 'action';
+    if (env.CI && env.CI.toLowerCase() !== 'false')
+        return 'ci';
+    return isTTY ? 'terminal' : 'script';
+}
 export class ApiRequestError extends Error {
     status;
     retryAfter;
@@ -41,7 +51,7 @@ export async function fetchOffers(params, options = {}) {
         response = await fetch(url, {
             method: 'GET',
             headers: {
-                'user-agent': USER_AGENT,
+                'user-agent': options.caller ? `${USER_AGENT} (${options.caller})` : USER_AGENT,
                 accept: 'application/json',
             },
             signal: AbortSignal.timeout(timeoutMs),

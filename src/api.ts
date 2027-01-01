@@ -4,6 +4,18 @@ import { extractApiError, parseOffersResponse, UnexpectedBodyError } from './val
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const USER_AGENT = `cloud-pricing/${VERSION}`;
 
+/** Set by the GitHub Action for the command it starts. */
+export const ACTION_ENV = 'CLOUD_PRICING_ACTION';
+
+export type Caller = 'terminal' | 'ci' | 'action' | 'script';
+
+/** Where the command runs, sent with the version so that we can tell people's use from automated runs. */
+export function callerOf(env: Readonly<Record<string, string | undefined>>, isTTY: boolean): Caller {
+  if (env[ACTION_ENV] === '1') return 'action';
+  if (env.CI && env.CI.toLowerCase() !== 'false') return 'ci';
+  return isTTY ? 'terminal' : 'script';
+}
+
 export class ApiRequestError extends Error {
   readonly status: number | null;
   readonly retryAfter: string | null;
@@ -24,6 +36,7 @@ export class ApiRequestError extends Error {
 export interface FetchOffersOptions {
   origin?: string;
   timeoutMs?: number;
+  caller?: Caller;
 }
 
 async function readErrorDetail(response: Response): Promise<string | null> {
@@ -55,7 +68,7 @@ export async function fetchOffers(
     response = await fetch(url, {
       method: 'GET',
       headers: {
-        'user-agent': USER_AGENT,
+        'user-agent': options.caller ? `${USER_AGENT} (${options.caller})` : USER_AGENT,
         accept: 'application/json',
       },
       signal: AbortSignal.timeout(timeoutMs),
