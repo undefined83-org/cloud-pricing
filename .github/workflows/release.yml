@@ -1,0 +1,24 @@
+# Publishes every version tag on npm and as a GitHub release. npm trusts this workflow by its identity: there is no token here.
+name: release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions: {}
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      # The view keeps a second run working when the npm step failed the first time.
+      - run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --title "cloud-pricing $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      # dist/ is in the repository, so nothing is built here.
+      - run: npx --yes npm@11 publish --ignore-scripts --provenance --access public

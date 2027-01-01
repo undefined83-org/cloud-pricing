@@ -1,0 +1,306 @@
+export const MAX_PLAN_BYTES = 20 * 1024 * 1024;
+const MAX_MODULE_DEPTH = 64;
+const AWS_AZ_RE = /^([a-z]{2}-[a-z]+-\d+)[a-z]$/i;
+const HCLOUD_DC_RE = /^([a-z0-9]+)-dc\d+$/i;
+export class PlanError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'PlanError';
+    }
+}
+function isPlainObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function readConstantString(expressions, field) {
+    if (!isPlainObject(expressions))
+        return null;
+    const expr = expressions[field];
+    if (!isPlainObject(expr))
+        return null;
+    const val = expr.constant_value;
+    if (typeof val !== 'string')
+        return null;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : null;
+}
+function collectModuleResources(mod, prefix, out, depth) {
+    if (depth > MAX_MODULE_DEPTH || !isPlainObject(mod))
+        return;
+    if (Array.isArray(mod.resources)) {
+        for (const res of mod.resources) {
+            if (!isPlainObject(res))
+                continue;
+            if (typeof res.type === 'string' &&
+                typeof res.name === 'string' &&
+                typeof res.provider_config_key === 'string') {
+                out.set(`${prefix}\0${res.type}\0${res.name}`, res.provider_config_key);
+            }
+        }
+    }
+    if (isPlainObject(mod.module_calls)) {
+        for (const [callName, call] of Object.entries(mod.module_calls)) {
+            if (!isPlainObject(call))
+                continue;
+            const nextPrefix = prefix ? `${prefix}.module.${callName}` : `module.${callName}`;
+            collectModuleResources(call.module, nextPrefix, out, depth + 1);
+        }
+    }
+}
+function readConfigContext(root) {
+    const providers = new Map();
+    const byProviderName = new Map();
+    const resourceProviders = new Map();
+    const config = root.configuration;
+    if (!isPlainObject(config))
+        return { providers, byProviderName, resourceProviders };
+    if (isPlainObject(config.provider_config)) {
+        for (const [key, entry] of Object.entries(config.provider_config)) {
+            if (!isPlainObject(entry) || typeof entry.name !== 'string')
+                continue;
+            const defaults = {
+                name: entry.name.toLowerCase(),
+                region: readConstantString(entry.expressions, 'region'),
+                zone: readConstantString(entry.expressions, 'zone'),
+            };
+            providers.set(key, defaults);
+            const list = byProviderName.get(defaults.name) ?? [];
+            list.push(defaults);
+            byProviderName.set(defaults.name, list);
+        }
+    }
+    collectModuleResources(config.root_module, '', resourceProviders, 0);
+    return { providers, byProviderName, resourceProviders };
+}
+function resolveProviderDefaults(ctx, providerName, moduleAddress, type, name) {
+    if (name !== null) {
+        const key = ctx.resourceProviders.get(`${moduleAddress}\0${type}\0${name}`);
+        if (key) {
+            const direct = ctx.providers.get(key);
+            if (direct)
+                return direct;
+        }
+    }
+    const byName = ctx.byProviderName.get(providerName);
+    return byName && byName.length === 1 ? (byName[0] ?? null) : null;
+}
+function isMarked(mask, key) {
+    if (mask === true)
+        return true;
+    return isPlainObject(mask) && mask[key] === true;
+}
+function readAttr(values, key, sensitiveMask, unknownMask) {
+    if (isMarked(sensitiveMask, key))
+        return { kind: 'sensitive' };
+    if (isMarked(unknownMask, key))
+        return { kind: 'unknown' };
+    if (!isPlainObject(values))
+        return { kind: 'missing' };
+    const raw = values[key];
+    if (typeof raw !== 'string')
+        return { kind: 'missing' };
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? { kind: 'value', value: trimmed } : { kind: 'missing' };
+}
+function missingReason(label, read) {
+    if (read.kind === 'sensitive')
+        return `${label} marked sensitive`;
+    if (read.kind === 'unknown')
+        return `${label} known after apply`;
+    return `${label} missing`;
+}
+function simpleAdapter(provider, sizeKey, regionKey, fallbackField) {
+    return {
+        provider,
+        extract(values, sensitiveMask, unknownMask, defaults) {
+            const size = readAttr(values, sizeKey, sensitiveMask, unknownMask);
+            const region = readAttr(values, regionKey, sensitiveMask, unknownMask);
+            let resolvedRegion = region.kind === 'value' ? region.value : null;
+            if (resolvedRegion === null && region.kind !== 'sensitive' && fallbackField && defaults) {
+                resolvedRegion = defaults[fallbackField];
+            }
+            if (size.kind !== 'value') {
+                return { size: null, region: resolvedRegion, reason: missingReason('size', size) };
+            }
+            if (resolvedRegion === null) {
+                return { size: size.value, region: null, reason: missingReason('region', region) };
+            }
+            return { size: size.value, region: resolvedRegion, reason: null };
+        },
+    };
+}
+function hcloudLocation(raw) {
+    const dc = HCLOUD_DC_RE.exec(raw);
+    return dc?.[1] ? dc[1].toLowerCase() : raw.toLowerCase();
+}
+function awsRegionFromAz(az) {
+    const match = AWS_AZ_RE.exec(az);
+    return match?.[1] ? match[1].toLowerCase() : null;
+}
+const RESOURCE_ADAPTERS = {
+    hcloud_server: {
+        provider: 'hetzner',
+        extract(values, sensitiveMask, unknownMask) {
+            const size = readAttr(values, 'server_type', sensitiveMask, unknownMask);
+            const loc = readAttr(values, 'location', sensitiveMask, unknownMask);
+            const dc = readAttr(values, 'datacenter', sensitiveMask, unknownMask);
+            const region = loc.kind === 'value'
+                ? loc.value.toLowerCase()
+                : dc.kind === 'value'
+                    ? hcloudLocation(dc.value)
+                    : null;
+            if (size.kind !== 'value') {
+                return { size: null, region, reason: missingReason('size', size) };
+            }
+            if (region === null) {
+                const regRead = loc.kind !== 'missing' ? loc : dc;
+                return { size: size.value, region: null, reason: missingReason('region', regRead) };
+            }
+            return { size: size.value, region, reason: null };
+        },
+    },
+    digitalocean_droplet: simpleAdapter('digitalocean', 'size', 'region'),
+    vultr_instance: simpleAdapter('vultr', 'plan', 'region'),
+    linode_instance: simpleAdapter('linode', 'type', 'region'),
+    scaleway_instance_server: simpleAdapter('scaleway', 'type', 'zone', 'zone'),
+    aws_instance: {
+        provider: 'aws',
+        extract(values, sensitiveMask, unknownMask, defaults) {
+            const size = readAttr(values, 'instance_type', sensitiveMask, unknownMask);
+            const reg = readAttr(values, 'region', sensitiveMask, unknownMask);
+            const az = readAttr(values, 'availability_zone', sensitiveMask, unknownMask);
+            let region = null;
+            let regionReason = null;
+            if (reg.kind === 'value') {
+                region = reg.value.toLowerCase();
+            }
+            else if (reg.kind === 'sensitive' || reg.kind === 'unknown') {
+                regionReason = missingReason('region', reg);
+            }
+            else if (az.kind === 'value') {
+                region = awsRegionFromAz(az.value);
+                if (region === null)
+                    regionReason = 'region not recognised';
+            }
+            else if (az.kind === 'sensitive') {
+                regionReason = missingReason('region', az);
+            }
+            else if (defaults?.region) {
+                region = defaults.region.toLowerCase();
+            }
+            else {
+                regionReason = missingReason('region', az);
+            }
+            if (size.kind !== 'value') {
+                return { size: null, region, reason: missingReason('size', size) };
+            }
+            if (region === null) {
+                return { size: size.value, region: null, reason: regionReason ?? 'region missing' };
+            }
+            return { size: size.value, region, reason: null };
+        },
+    },
+};
+function classifyAction(actions) {
+    if (actions.length === 0)
+        return 'noop';
+    if (actions.length === 1) {
+        const [only] = actions;
+        if (only === 'no-op' || only === 'read')
+            return 'noop';
+        if (only === 'create' || only === 'update' || only === 'delete')
+            return only;
+        return 'other';
+    }
+    if (actions.length === 2 &&
+        ((actions[0] === 'delete' && actions[1] === 'create') ||
+            (actions[0] === 'create' && actions[1] === 'delete'))) {
+        return 'replace';
+    }
+    return 'other';
+}
+export function readTerraformPlan(text, maxBytes = MAX_PLAN_BYTES) {
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+        throw new PlanError('Plan file is too large.');
+    }
+    let root;
+    try {
+        root = JSON.parse(text);
+    }
+    catch {
+        throw new PlanError('Plan file is not valid JSON.');
+    }
+    if (!isPlainObject(root)) {
+        throw new PlanError('Not a Terraform plan JSON: expected a JSON object.');
+    }
+    const rawChanges = root.resource_changes;
+    if (rawChanges === undefined) {
+        if (typeof root.format_version !== 'string') {
+            throw new PlanError('Not a Terraform plan JSON: expected a "resource_changes" array.');
+        }
+        return { servers: [], uncovered: [] };
+    }
+    if (!Array.isArray(rawChanges)) {
+        throw new PlanError('Plan file: "resource_changes" must be an array.');
+    }
+    const config = readConfigContext(root);
+    const servers = [];
+    const uncoveredCounts = new Map();
+    for (let i = 0; i < rawChanges.length; i++) {
+        const entry = rawChanges[i];
+        if (!isPlainObject(entry)) {
+            throw new PlanError(`Plan file: resource_changes[${i}] must be an object.`);
+        }
+        if (typeof entry.address !== 'string' || entry.address.trim().length === 0) {
+            throw new PlanError(`Plan file: resource_changes[${i}].address must be a string.`);
+        }
+        if (typeof entry.type !== 'string' || entry.type.trim().length === 0) {
+            throw new PlanError(`Plan file: resource_changes[${i}].type must be a string.`);
+        }
+        if (entry.mode !== undefined && entry.mode !== 'managed')
+            continue;
+        const change = entry.change;
+        if (!isPlainObject(change) || !Array.isArray(change.actions)) {
+            throw new PlanError(`Plan file: resource_changes[${i}].change.actions must be an array.`);
+        }
+        const actions = [];
+        for (const act of change.actions) {
+            if (typeof act !== 'string') {
+                throw new PlanError(`Plan file: resource_changes[${i}].change.actions must hold strings.`);
+            }
+            actions.push(act);
+        }
+        const kind = classifyAction(actions);
+        if (kind === 'noop')
+            continue;
+        const type = entry.type.trim();
+        const adapter = Object.hasOwn(RESOURCE_ADAPTERS, type) ? RESOURCE_ADAPTERS[type] : undefined;
+        if (!adapter || kind === 'other') {
+            uncoveredCounts.set(type, (uncoveredCounts.get(type) ?? 0) + 1);
+            continue;
+        }
+        const moduleAddress = typeof entry.module_address === 'string' ? entry.module_address : '';
+        const resName = typeof entry.name === 'string' ? entry.name : null;
+        const providerKey = adapter.provider === 'hetzner' ? 'hcloud' : adapter.provider;
+        const defaults = resolveProviderDefaults(config, providerKey, moduleAddress, type, resName);
+        const before = kind === 'create'
+            ? null
+            : adapter.extract(change.before, change.before_sensitive, undefined, defaults);
+        const after = kind === 'delete'
+            ? null
+            : adapter.extract(change.after, change.after_sensitive, change.after_unknown, defaults);
+        if (before && after && !before.reason && !after.reason && before.size === after.size && before.region === after.region)
+            continue;
+        servers.push({
+            address: entry.address.trim(),
+            type,
+            provider: adapter.provider,
+            action: kind,
+            before,
+            after,
+        });
+    }
+    const uncovered = [...uncoveredCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([type, count]) => ({ type, count }));
+    return { servers, uncovered };
+}

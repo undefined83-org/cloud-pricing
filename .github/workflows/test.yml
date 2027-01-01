@@ -1,0 +1,29 @@
+# Runs the Action as a user would, on an example plan and against the live prices. On a pull request it also comments.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions: {}
+jobs:
+  action:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: diff
+        uses: ./
+        with:
+          plan: examples/plan.json
+          fail-on-error: 'true'
+      - name: The change was priced, and the pull request has the comment
+        env:
+          EXIT: ${{ steps.diff.outputs.exit-code }}
+          COMMENTED: ${{ steps.diff.outputs.commented }}
+          # A pull request from a fork gets the job summary only.
+          WANT: ${{ github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork }}
+        run: test "$EXIT" = 0 && test "$COMMENTED" = "$WANT"

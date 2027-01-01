@@ -1,0 +1,43 @@
+{
+  "name": "cloud-pricing",
+  "version": "0.1.0",
+  "description": "Find and compare cloud server prices from your terminal, and see what a Terraform change costs per month.",
+  "license": "MIT",
+  "homepage": "https://cloud-pricing.undefined83.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/undefined83-org/cloud-pricing.git"
+  },
+  "bugs": "https://github.com/undefined83-org/cloud-pricing/issues",
+  "keywords": [
+    "vps",
+    "cloud",
+    "pricing",
+    "hetzner",
+    "digitalocean",
+    "terraform",
+    "cost",
+    "cli"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "cloud-pricing": "./dist/bin/cloud-pricing.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "scripts": {
+    "generate:types": "node scripts/generate-types.mjs",
+    "check:types": "node scripts/generate-types.mjs --check",
+    "build": "node scripts/generate-types.mjs && tsc -p tsconfig.json && chmod +x dist/bin/cloud-pricing.js",
+    "prepack": "npm run build"
+  }
+}

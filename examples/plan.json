@@ -1,0 +1,132 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.8",
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "expressions": {
+          "region": {
+            "constant_value": "eu-central-1"
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_instance.worker",
+          "type": "aws_instance",
+          "name": "worker",
+          "provider_config_key": "aws"
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "hcloud_server.app",
+      "mode": "managed",
+      "type": "hcloud_server",
+      "name": "app",
+      "provider_name": "registry.terraform.io/hetznercloud/hcloud",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "name": "app-01",
+          "server_type": "cx23",
+          "location": "fsn1"
+        },
+        "after": {
+          "name": "app-01",
+          "server_type": "cx33",
+          "location": "fsn1"
+        },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "digitalocean_droplet.edge",
+      "mode": "managed",
+      "type": "digitalocean_droplet",
+      "name": "edge",
+      "provider_name": "registry.terraform.io/digitalocean/digitalocean",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "edge-01",
+          "size": "s-2vcpu-4gb",
+          "region": "fra1"
+        },
+        "after_unknown": {
+          "id": true
+        }
+      }
+    },
+    {
+      "address": "aws_instance.worker",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "worker",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "instance_type": "t3.medium",
+          "availability_zone": null
+        },
+        "after_unknown": {
+          "id": true,
+          "availability_zone": true
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.assets",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "assets",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "bucket": "synthetic-assets-01"
+        },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_s3_bucket.backups",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "backups",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "bucket": "synthetic-backups-01"
+        },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "hcloud_volume.data",
+      "mode": "managed",
+      "type": "hcloud_volume",
+      "name": "data",
+      "provider_name": "registry.terraform.io/hetznercloud/hcloud",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "size": 50
+        },
+        "after_unknown": {}
+      }
+    }
+  ]
+}

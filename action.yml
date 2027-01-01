@@ -1,0 +1,51 @@
+name: 'Cloud Pricing cost diff'
+description: 'What a Terraform change costs per month, and cheaper servers in stock'
+author: 'Undefined83'
+branding:
+  icon: 'trending-down'
+  color: 'green'
+
+inputs:
+  plan:
+    description: 'Path to the JSON output of `terraform show -json plan.out`'
+    required: true
+  github-token:
+    description: 'GitHub token for updating the pull request comment (requires pull-requests: write)'
+    required: false
+    default: ${{ github.token }}
+  comment:
+    description: 'Post or update one pull request comment when permissions allow (true or false)'
+    required: false
+    default: 'true'
+  fail-on-error:
+    description: 'Fail the step if the price lookup fails (true or false)'
+    required: false
+    default: 'false'
+
+outputs:
+  exit-code:
+    description: 'Exit code from cloud-pricing diff'
+    value: ${{ steps.diff.outputs.exit-code }}
+  commented:
+    description: 'Whether a pull request comment was created or updated (true or false)'
+    value: ${{ steps.diff.outputs.commented }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run cloud-pricing diff
+      id: diff
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CLOUD_PRICING_PLAN: ${{ inputs.plan }}
+        CLOUD_PRICING_COMMENT: ${{ inputs.comment }}
+        CLOUD_PRICING_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "${ACTION_PATH}/dist/bin/cloud-pricing.js" ] || [ ! -f "${ACTION_PATH}/dist/bin/action.js" ]; then
+          echo "cloud-pricing is not built in ${ACTION_PATH}/dist. Run: npm --prefix ${ACTION_PATH} run build" >&2
+          exit 1
+        fi
+        node "${ACTION_PATH}/dist/bin/action.js"
