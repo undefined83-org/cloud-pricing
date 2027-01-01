@@ -46,11 +46,11 @@ export function escapeMarkdown(text) {
         .replace(/[&<>"@#|`[\]()!\\*_~]/g, (ch) => MD_ENTITIES[ch] ?? ch)
         .replace(/:\/\//g, '&#58;//');
 }
-function safeMarkdownUrl(url) {
+export function safeMarkdownUrl(url) {
     return url.replace(/\(/g, '%28').replace(/\)/g, '%29');
 }
 /** The city, or the provider's own region code where no city is published. */
-function placeOf(offer) {
+export function placeOf(offer) {
     return offer.city && !/^not published/i.test(offer.city) ? offer.city : offer.regionCode;
 }
 function ansi(code, text, color) {
@@ -158,7 +158,7 @@ function mdPlanLabel(side, origin) {
     if (side.status === 'priced') {
         const label = `${escapeMarkdown(side.offer.providerName)} ${escapeMarkdown(side.offer.typeName)}`;
         const url = safeMarkdownUrl(offerUrl(side.offer, origin));
-        return `[${label}](${url}) (${escapeMarkdown(side.offer.regionCode)})`;
+        return `[${label}](${url}) (${escapeMarkdown(side.offer.regionCode)}${side.hourly ? ', billed hourly' : ''})`;
     }
     const size = escapeMarkdown(side.size ?? 'unknown');
     const region = escapeMarkdown(side.region ?? 'unknown');
@@ -256,7 +256,7 @@ function textSide(side) {
         return '-';
     if (side.status === 'priced') {
         const name = `${sanitizeTerminal(side.offer.providerName)} ${sanitizeTerminal(side.offer.typeName)}`;
-        return `${name} (${sanitizeTerminal(side.offer.regionCode)}): ${side.monthlyFormatted} EUR`;
+        return `${name} (${sanitizeTerminal(side.offer.regionCode)}${side.hourly ? ', billed hourly' : ''}): ${side.monthlyFormatted} EUR`;
     }
     const size = sanitizeTerminal(side.size ?? 'unknown');
     const region = sanitizeTerminal(side.region ?? 'unknown');

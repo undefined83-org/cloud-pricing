@@ -143,6 +143,21 @@ export function offerMonthlyTotal(offer) {
     }
     return { amount: null, formatted: 'unknown', currency: 'EUR' };
 }
+const HOURS_A_MONTH = '730';
+/**
+ * The monthly total of a server billed by the hour: the hourly price for 730 hours in place of the listed
+ * monthly price, with the same disk and IPv4 charges. Unknown when the offer has no hourly price.
+ */
+export function hourlyMonthlyTotal(offer) {
+    const { shown } = offer;
+    if (!shown || shown.hour === null || ![shown.hour, shown.month, shown.total].every(Number.isFinite)) {
+        return { amount: null, formatted: 'unknown', currency: shown?.currency ?? 'EUR' };
+    }
+    const hour = parseDecimal(String(shown.hour));
+    const compute = Number(exactToString({ digits: hour.digits * BigInt(HOURS_A_MONTH), scale: hour.scale }));
+    const sum = addExactDecimals([compute, shown.total, -shown.month]);
+    return { amount: Number(exactToString(sum)), formatted: formatExactDecimal(sum, 2), currency: shown.currency };
+}
 /** IPv4 status for an offer; falls back to `ipv4MonthEur` on older servers without `ipv4Terms`, never guessing. */
 export function offerIpv4Kind(offer) {
     if (offer.ipv4Terms !== undefined)

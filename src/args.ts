@@ -27,8 +27,16 @@ export interface FindCommand {
   maxEur: string | null;
   available: boolean;
   ipv4: boolean;
+  /** Only these providers; empty means all. */
+  providers: string[];
+  exclude: string[];
+  onePerProvider: boolean;
   limit: number;
   json: boolean;
+  markdown: boolean;
+  links: boolean;
+  /** A file whose marked table is replaced; null prints instead. */
+  into: string | null;
 }
 
 export interface PlanTarget {
@@ -117,8 +125,15 @@ export const FIND_HELP = [
   '  --max-eur <n>     Maximum monthly total in EUR (e.g. 15)',
   '  --available       Only offers with confirmed available stock',
   '  --ipv4            Only offers with a public IPv4 address (total includes fee)',
+  '  --provider <ids>  Only these providers, comma-separated (e.g. hetzner,contabo)',
+  '  --exclude <ids>   Leave these providers out, comma-separated',
+  '  --one-per-provider  Only the cheapest matching plan of each provider',
   '  --limit <n>       Maximum results to show, 1-500 (default: 10)',
   '  --json            Output JSON only',
+  '  --markdown        Output a Markdown table for a README or a guide',
+  '  --no-links        Leave every link out of the Markdown table',
+  '  --into <file>     Put the Markdown table into a file, between the lines',
+  '                    <!-- cloud-pricing:start --> and <!-- cloud-pricing:end -->',
   '  -h, --help        Show this help',
 ].join('\n');
 
@@ -226,6 +241,15 @@ export function parsePlanTarget(raw: string): PlanTarget {
   return { raw, provider, plan, slug: typeSlug(plan) };
 }
 
+function parseProviders(flag: string, raw: readonly string[] = []): string[] {
+  const ids = raw.flatMap((list) => list.split(',')).map((id) => id.trim().toLowerCase());
+  const wrong = ids.find((id) => !/^[a-z0-9-]{1,40}$/.test(id));
+  if (wrong !== undefined) {
+    throw new UsageError(`Invalid value for ${flag}: "${wrong}". Expected provider ids, for example hetzner,contabo.`);
+  }
+  return [...new Set(ids)];
+}
+
 function parseFind(args: string[]): FindCommand | HelpCommand {
   let parsed;
   try {
@@ -240,8 +264,14 @@ function parseFind(args: string[]): FindCommand | HelpCommand {
         'max-eur': { type: 'string' },
         available: { type: 'boolean', default: false },
         ipv4: { type: 'boolean', default: false },
+        provider: { type: 'string', multiple: true },
+        exclude: { type: 'string', multiple: true },
+        'one-per-provider': { type: 'boolean', default: false },
         limit: { type: 'string' },
         json: { type: 'boolean', default: false },
+        markdown: { type: 'boolean', default: false },
+        'no-links': { type: 'boolean', default: false },
+        into: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -252,6 +282,14 @@ function parseFind(args: string[]): FindCommand | HelpCommand {
   if (parsed.positionals.length > 0) {
     throw new UsageError(`Unexpected argument "${parsed.positionals[0]}" for find.`);
   }
+  const into = parsed.values.into ?? null;
+  const markdown = parsed.values.markdown || into !== null;
+  if (parsed.values.json && markdown) {
+    throw new UsageError(`Cannot combine --json and ${into === null ? '--markdown' : '--into'}.`);
+  }
+  if (parsed.values['no-links'] && !markdown) {
+    throw new UsageError('--no-links goes with --markdown or --into.');
+  }
   return {
     kind: 'find',
     region: parsed.values.region !== undefined ? resolveRegion(parsed.values.region) : null,
@@ -260,8 +298,14 @@ function parseFind(args: string[]): FindCommand | HelpCommand {
     maxEur: parsePositiveNumber('--max-eur', parsed.values['max-eur']),
     available: parsed.values.available,
     ipv4: parsed.values.ipv4,
+    providers: parseProviders('--provider', parsed.values.provider),
+    exclude: parseProviders('--exclude', parsed.values.exclude),
+    onePerProvider: parsed.values['one-per-provider'],
     limit: parseLimit(parsed.values.limit),
     json: parsed.values.json,
+    markdown,
+    links: !parsed.values['no-links'],
+    into,
   };
 }
 

@@ -1,11 +1,12 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { API_ORIGIN } from "./generated/openapi-types.js";
-import { ApiRequestError, DEFAULT_TIMEOUT_MS, fetchOffers } from "./api.js";
+import { ApiRequestError, callerOf, DEFAULT_TIMEOUT_MS, fetchOffers } from "./api.js";
 import { apiSizeForLimit, parseCli, UsageError, } from "./args.js";
 import { pricePlanDiff } from "./diff.js";
 import { compareDecimal, offerIpv4Kind, offerMonthlyTotal, typeSlug } from "./format-money.js";
 import { buildCompareJson, buildEstimateJson, buildFindJson, renderCompareTable, renderEstimate, renderFindTable, shouldUseColor, } from "./render.js";
 import { buildDiffJson, renderDiffMarkdown, renderDiffText } from "./render-diff.js";
+import { putTable, renderMarkdownTable, TABLE_END, TABLE_START } from "./render-table.js";
 import { MAX_PLAN_BYTES, PlanError, readTerraformPlan } from "./terraform.js";
 import { UnexpectedBodyError } from "./validate.js";
 export const EXIT_OK = 0;
@@ -18,10 +19,14 @@ function rejects(err, param) {
         err.status === 400 &&
         (err.detail?.includes(`Invalid value for "${param}"`) ?? false));
 }
+/** Choices the API has no parameter for: the tool asks for as many offers as it can and picks among them. */
+const picksHere = (cmd) => cmd.ipv4 || Boolean(cmd.exclude?.length) || Boolean(cmd.onePerProvider);
 function buildFindParams(cmd) {
     const params = new URLSearchParams();
     if (cmd.region !== null)
         params.append('loc', cmd.region);
+    for (const id of cmd.providers ?? [])
+        params.append('prov', id);
     if (cmd.cpu !== null)
         params.set('vcpu', `${cmd.cpu}-`);
     if (cmd.ram !== null)
@@ -32,13 +37,18 @@ function buildFindParams(cmd) {
         params.set('avail', 'confirmed');
     params.set('cur', 'EUR');
     params.set('sort', 'price');
-    params.set('size', String(cmd.ipv4 ? 500 : apiSizeForLimit(cmd.limit)));
+    params.set('size', String(picksHere(cmd) ? 500 : apiSizeForLimit(cmd.limit)));
     return params;
 }
 function filterOffers(response, cmd) {
     const kept = [];
     let leftOutUnknownIpv4 = 0;
+    const seen = new Set();
     for (const offer of response.offers) {
+        if (cmd.exclude?.includes(offer.provider))
+            continue;
+        if (cmd.onePerProvider && seen.has(offer.provider))
+            continue;
         const kind = offerIpv4Kind(offer);
         const price = offerMonthlyTotal(offer);
         if (cmd.maxEur !== null && (cmd.ipv4 || !offer.shown)) {
@@ -57,14 +67,15 @@ function filterOffers(response, cmd) {
             if (kind === 'unavailable')
                 continue;
         }
+        seen.add(offer.provider);
         kept.push(offer);
     }
     const filtered = kept.length !== response.offers.length;
-    const total = !cmd.ipv4 && !filtered ? response.total : kept.length;
+    const total = !picksHere(cmd) && !filtered ? response.total : kept.length;
     const meta = {
         ipv4Only: cmd.ipv4,
         leftOutUnknownIpv4,
-        ...(cmd.ipv4 && response.total > response.offers.length
+        ...(picksHere(cmd) && response.total > response.offers.length
             ? { checkedCount: response.offers.length, serverTotal: response.total }
             : {}),
     };
@@ -105,7 +116,7 @@ async function resolvePlan(target, io) {
     params.set('size', '500');
     let response;
     try {
-        response = await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs });
+        response = await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
     }
     catch (err) {
         if (rejects(err, 'prov')) {
@@ -129,15 +140,42 @@ async function resolvePlan(target, io) {
 async function findOffers(cmd, io) {
     const params = buildFindParams(cmd);
     try {
-        return await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs });
+        return await fetchOffers(params, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
     }
     catch (err) {
         // The API answers with every valid id (about 300); one line of help is more useful.
         if (rejects(err, 'loc')) {
             throw new UsageError(`Unknown region "${cmd.region}". Use a continent (eu, na, asia), a country code (de, us) or a location id (de-frankfurt).`);
         }
+        if (rejects(err, 'prov')) {
+            throw new UsageError(`Unknown provider in "${cmd.providers?.join(',')}". Provider ids are listed at ${io.origin}/api/providers.`);
+        }
         throw err;
     }
+}
+async function writeTable(file, table, io) {
+    let text;
+    try {
+        text = await readFile(file, 'utf8');
+    }
+    catch (err) {
+        throw new UsageError(`Cannot read ${file}: ${err instanceof Error ? err.message : 'unknown error'}`);
+    }
+    const next = putTable(text, table);
+    if (next === null) {
+        throw new UsageError(`${file}: add one line ${TABLE_START} and below it one line ${TABLE_END} where the table belongs.`);
+    }
+    if (next === text) {
+        io.stderr(`${file} is up to date.\n`);
+        return;
+    }
+    try {
+        await writeFile(file, next);
+    }
+    catch (err) {
+        throw new UsageError(`Cannot write ${file}: ${err instanceof Error ? err.message : 'unknown error'}`);
+    }
+    io.stderr(`Updated the table in ${file}.\n`);
 }
 async function executeFind(cmd, io) {
     const response = await findOffers(cmd, io);
@@ -154,6 +192,13 @@ async function executeFind(cmd, io) {
     }
     if (cmd.json) {
         io.stdout(`${JSON.stringify(buildFindJson(offers, total, io.origin, meta), null, 2)}\n`);
+    }
+    else if (cmd.markdown) {
+        const table = renderMarkdownTable(offers, { links: cmd.links, origin: io.origin });
+        if (cmd.into === null)
+            io.stdout(table);
+        else
+            await writeTable(cmd.into, table, io);
     }
     else {
         const color = shouldUseColor(io.isTTY, io.env);
@@ -266,7 +311,7 @@ async function loadTerraformPlan(file) {
 }
 async function executeDiff(cmd, io) {
     const plan = await loadTerraformPlan(cmd.file);
-    const report = await pricePlanDiff(plan, { origin: io.origin, timeoutMs: io.timeoutMs });
+    const report = await pricePlanDiff(plan, { origin: io.origin, timeoutMs: io.timeoutMs, caller: callerOf(io.env, io.isTTY) });
     if (cmd.json) {
         io.stdout(`${JSON.stringify(buildDiffJson(report, io.origin), null, 2)}\n`);
     }

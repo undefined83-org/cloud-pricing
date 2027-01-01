@@ -53,12 +53,12 @@ export function escapeMarkdown(text: string): string {
     .replace(/:\/\//g, '&#58;//');
 }
 
-function safeMarkdownUrl(url: string): string {
+export function safeMarkdownUrl(url: string): string {
   return url.replace(/\(/g, '%28').replace(/\)/g, '%29');
 }
 
 /** The city, or the provider's own region code where no city is published. */
-function placeOf(offer: { city: string; regionCode: string }): string {
+export function placeOf(offer: { city: string; regionCode: string }): string {
   return offer.city && !/^not published/i.test(offer.city) ? offer.city : offer.regionCode;
 }
 

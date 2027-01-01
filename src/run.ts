@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { API_ORIGIN, type Offer } from './generated/openapi-types.ts';
 import { ApiRequestError, callerOf, DEFAULT_TIMEOUT_MS, fetchOffers } from './api.ts';
 import {
@@ -27,6 +27,7 @@ import {
   type FindMeta,
 } from './render.ts';
 import { buildDiffJson, renderDiffMarkdown, renderDiffText } from './render-diff.ts';
+import { putTable, renderMarkdownTable, TABLE_END, TABLE_START } from './render-table.ts';
 import { MAX_PLAN_BYTES, PlanError, readTerraformPlan, type ParsedPlan } from './terraform.ts';
 import { UnexpectedBodyError } from './validate.ts';
 import type { OffersResponse } from './generated/openapi-types.ts';
@@ -54,28 +55,37 @@ function rejects(err: unknown, param: string): boolean {
   );
 }
 
-type Wanted = Pick<FindCommand, 'region' | 'cpu' | 'ram' | 'maxEur' | 'available' | 'ipv4' | 'limit'>;
+type Wanted = Pick<FindCommand, 'region' | 'cpu' | 'ram' | 'maxEur' | 'available' | 'ipv4' | 'limit'> &
+  Partial<Pick<FindCommand, 'providers' | 'exclude' | 'onePerProvider'>>;
+
+/** Choices the API has no parameter for: the tool asks for as many offers as it can and picks among them. */
+const picksHere = (cmd: Pick<Wanted, 'ipv4' | 'exclude' | 'onePerProvider'>) =>
+  cmd.ipv4 || Boolean(cmd.exclude?.length) || Boolean(cmd.onePerProvider);
 
 function buildFindParams(cmd: Wanted): URLSearchParams {
   const params = new URLSearchParams();
   if (cmd.region !== null) params.append('loc', cmd.region);
+  for (const id of cmd.providers ?? []) params.append('prov', id);
   if (cmd.cpu !== null) params.set('vcpu', `${cmd.cpu}-`);
   if (cmd.ram !== null) params.set('memory', `${cmd.ram}-`);
   if (cmd.maxEur !== null) params.set('price', `0-${cmd.maxEur}`);
   if (cmd.available) params.set('avail', 'confirmed');
   params.set('cur', 'EUR');
   params.set('sort', 'price');
-  params.set('size', String(cmd.ipv4 ? 500 : apiSizeForLimit(cmd.limit)));
+  params.set('size', String(picksHere(cmd) ? 500 : apiSizeForLimit(cmd.limit)));
   return params;
 }
 
 function filterOffers(
   response: OffersResponse,
-  cmd: Pick<Wanted, 'ipv4' | 'maxEur'>,
+  cmd: Pick<Wanted, 'ipv4' | 'maxEur' | 'exclude' | 'onePerProvider'>,
 ): { offers: Offer[]; total: number; meta: FindMeta } {
   const kept: Offer[] = [];
   let leftOutUnknownIpv4 = 0;
+  const seen = new Set<string>();
   for (const offer of response.offers) {
+    if (cmd.exclude?.includes(offer.provider)) continue;
+    if (cmd.onePerProvider && seen.has(offer.provider)) continue;
     const kind = offerIpv4Kind(offer);
     const price = offerMonthlyTotal(offer);
     if (cmd.maxEur !== null && (cmd.ipv4 || !offer.shown)) {
@@ -93,14 +103,15 @@ function filterOffers(
       }
       if (kind === 'unavailable') continue;
     }
+    seen.add(offer.provider);
     kept.push(offer);
   }
   const filtered = kept.length !== response.offers.length;
-  const total = !cmd.ipv4 && !filtered ? response.total : kept.length;
+  const total = !picksHere(cmd) && !filtered ? response.total : kept.length;
   const meta: FindMeta = {
     ipv4Only: cmd.ipv4,
     leftOutUnknownIpv4,
-    ...(cmd.ipv4 && response.total > response.offers.length
+    ...(picksHere(cmd) && response.total > response.offers.length
       ? { checkedCount: response.offers.length, serverTotal: response.total }
       : {}),
   };
@@ -181,8 +192,34 @@ async function findOffers(cmd: Wanted, io: CliIo): Promise<OffersResponse> {
         `Unknown region "${cmd.region}". Use a continent (eu, na, asia), a country code (de, us) or a location id (de-frankfurt).`,
       );
     }
+    if (rejects(err, 'prov')) {
+      throw new UsageError(`Unknown provider in "${cmd.providers?.join(',')}". Provider ids are listed at ${io.origin}/api/providers.`);
+    }
     throw err;
   }
+}
+
+async function writeTable(file: string, table: string, io: CliIo): Promise<void> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    throw new UsageError(`Cannot read ${file}: ${err instanceof Error ? err.message : 'unknown error'}`);
+  }
+  const next = putTable(text, table);
+  if (next === null) {
+    throw new UsageError(`${file}: add one line ${TABLE_START} and below it one line ${TABLE_END} where the table belongs.`);
+  }
+  if (next === text) {
+    io.stderr(`${file} is up to date.\n`);
+    return;
+  }
+  try {
+    await writeFile(file, next);
+  } catch (err) {
+    throw new UsageError(`Cannot write ${file}: ${err instanceof Error ? err.message : 'unknown error'}`);
+  }
+  io.stderr(`Updated the table in ${file}.\n`);
 }
 
 async function executeFind(cmd: FindCommand, io: CliIo): Promise<number> {
@@ -199,6 +236,10 @@ async function executeFind(cmd: FindCommand, io: CliIo): Promise<number> {
   }
   if (cmd.json) {
     io.stdout(`${JSON.stringify(buildFindJson(offers, total, io.origin, meta), null, 2)}\n`);
+  } else if (cmd.markdown) {
+    const table = renderMarkdownTable(offers, { links: cmd.links, origin: io.origin });
+    if (cmd.into === null) io.stdout(table);
+    else await writeTable(cmd.into, table, io);
   } else {
     const color = shouldUseColor(io.isTTY, io.env);
     io.stdout(renderFindTable(offers, total, { color, origin: io.origin }, meta));

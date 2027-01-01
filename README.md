@@ -38,8 +38,31 @@ Options:
 - `--available`: only plans with confirmed available stock (`avail=confirmed`)
 - `--ipv4`: only plans with a public IPv4 address; leaves out plans whose IPv4 status
   is unknown and prints how many were left out
+- `--provider <ids>` and `--exclude <ids>`: only these providers, or all but these;
+  comma-separated ids such as `hetzner,contabo`
+- `--one-per-provider`: only the cheapest matching plan of each provider
 - `--limit <n>`: maximum results to show, 1–500 (default `10`)
 - `--json`: write JSON only to stdout with a stable field order
+- `--markdown`, `--no-links`, `--into <file>`: see below
+
+#### A price table for your README or guide
+
+`--markdown` prints the offers as a Markdown table with the day the prices were checked.
+`--into` keeps such a table current inside a file. Mark its place once:
+
+```md
+<!-- cloud-pricing:start -->
+<!-- cloud-pricing:end -->
+```
+
+Then run this whenever the docs are built, or once a week in CI, and commit what changed:
+
+```sh
+cloud-pricing find --region eu --cpu 2 --ram 4 --one-per-provider --limit 5 --into README.md
+```
+
+Plan names link to their price pages. Whether you link is up to you: `--no-links` leaves out every
+link.
 
 ### `cloud-pricing compare`
 
