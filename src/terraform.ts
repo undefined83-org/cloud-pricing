@@ -1,3 +1,6 @@
+import { isPlainObject, missingReason, readAttr, type PlainObject } from './plan-values.ts';
+import { flavourNames, isOvhAuthUrl, ovhSpec, type FlavourNames } from './terraform-ovh.ts';
+
 export const MAX_PLAN_BYTES = 20 * 1024 * 1024;
 const MAX_MODULE_DEPTH = 64;
 const AWS_AZ_RE = /^([a-z]{2}-[a-z]+-\d+)[a-z]$/i;
@@ -18,6 +21,7 @@ export type SupportedProvider =
   | 'vultr'
   | 'linode'
   | 'scaleway'
+  | 'ovh'
   | 'aws';
 
 export interface ServerSpec {
@@ -25,6 +29,8 @@ export interface ServerSpec {
   region: string | null;
   /** Present when size or region cannot be resolved from the plan. */
   reason: string | null;
+  /** Billed by the hour although the provider also sells a cheaper monthly plan for the same size. */
+  hourly?: true;
 }
 
 export interface PlannedServer {
@@ -46,16 +52,11 @@ export interface ParsedPlan {
   uncovered: UncoveredGroup[];
 }
 
-type PlainObject = Record<string, unknown>;
-
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 interface ProviderDefaults {
   name: string;
   region: string | null;
   zone: string | null;
+  authUrl: string | null;
 }
 
 interface ConfigContext {
@@ -116,6 +117,7 @@ function readConfigContext(root: PlainObject): ConfigContext {
         name: entry.name.toLowerCase(),
         region: readConstantString(entry.expressions, 'region'),
         zone: readConstantString(entry.expressions, 'zone'),
+        authUrl: readConstantString(entry.expressions, 'auth_url'),
       };
       providers.set(key, defaults);
       const list = byProviderName.get(defaults.name) ?? [];
@@ -145,45 +147,18 @@ function resolveProviderDefaults(
   return byName && byName.length === 1 ? (byName[0] ?? null) : null;
 }
 
-type FieldRead =
-  | { kind: 'value'; value: string }
-  | { kind: 'unknown' }
-  | { kind: 'sensitive' }
-  | { kind: 'missing' };
-
-function isMarked(mask: unknown, key: string): boolean {
-  if (mask === true) return true;
-  return isPlainObject(mask) && mask[key] === true;
-}
-
-function readAttr(
-  values: unknown,
-  key: string,
-  sensitiveMask: unknown,
-  unknownMask: unknown,
-): FieldRead {
-  if (isMarked(sensitiveMask, key)) return { kind: 'sensitive' };
-  if (isMarked(unknownMask, key)) return { kind: 'unknown' };
-  if (!isPlainObject(values)) return { kind: 'missing' };
-  const raw = values[key];
-  if (typeof raw !== 'string') return { kind: 'missing' };
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? { kind: 'value', value: trimmed } : { kind: 'missing' };
-}
-
-function missingReason(label: 'size' | 'region', read: FieldRead): string {
-  if (read.kind === 'sensitive') return `${label} marked sensitive`;
-  if (read.kind === 'unknown') return `${label} known after apply`;
-  return `${label} missing`;
-}
-
 interface ResourceAdapter {
   provider: SupportedProvider;
+  /** The name of the Terraform provider, when it is not the same as ours. */
+  terraformProvider?: string;
+  /** False for a resource type other clouds use too, when this one is not the provider's. */
+  applies?: (defaults: ProviderDefaults | null) => boolean;
   extract: (
     values: unknown,
     sensitiveMask: unknown,
     unknownMask: unknown,
     defaults: ProviderDefaults | null,
+    flavours: FlavourNames,
   ) => ServerSpec;
 }
 
@@ -226,6 +201,7 @@ function awsRegionFromAz(az: string): string | null {
 const RESOURCE_ADAPTERS: Readonly<Record<string, ResourceAdapter>> = {
   hcloud_server: {
     provider: 'hetzner',
+    terraformProvider: 'hcloud',
     extract(values, sensitiveMask, unknownMask) {
       const size = readAttr(values, 'server_type', sensitiveMask, unknownMask);
       const loc = readAttr(values, 'location', sensitiveMask, unknownMask);
@@ -250,6 +226,21 @@ const RESOURCE_ADAPTERS: Readonly<Record<string, ResourceAdapter>> = {
   vultr_instance: simpleAdapter('vultr', 'plan', 'region'),
   linode_instance: simpleAdapter('linode', 'type', 'region'),
   scaleway_instance_server: simpleAdapter('scaleway', 'type', 'zone', 'zone'),
+  ovh_cloud_instance: {
+    provider: 'ovh',
+    extract: (values, sensitive, unknown, _, flavours) => ovhSpec('instance', { values, sensitive, unknown, region: null }, flavours),
+  },
+  ovh_cloud_project_instance: {
+    provider: 'ovh',
+    extract: (values, sensitive, unknown, _, flavours) => ovhSpec('project', { values, sensitive, unknown, region: null }, flavours),
+  },
+  openstack_compute_instance_v2: {
+    provider: 'ovh',
+    terraformProvider: 'openstack',
+    applies: (defaults) => isOvhAuthUrl(defaults?.authUrl ?? null),
+    extract: (values, sensitive, unknown, defaults, flavours) =>
+      ovhSpec('openstack', { values, sensitive, unknown, region: defaults?.region ?? null }, flavours),
+  },
   aws_instance: {
     provider: 'aws',
     extract(values, sensitiveMask, unknownMask, defaults) {
@@ -328,6 +319,7 @@ export function readTerraformPlan(text: string, maxBytes: number = MAX_PLAN_BYTE
   }
 
   const config = readConfigContext(root);
+  const flavours = flavourNames(root.prior_state);
   const servers: PlannedServer[] = [];
   const uncoveredCounts = new Map<string, number>();
 
@@ -361,26 +353,27 @@ export function readTerraformPlan(text: string, maxBytes: number = MAX_PLAN_BYTE
 
     const type = entry.type.trim();
     const adapter = Object.hasOwn(RESOURCE_ADAPTERS, type) ? RESOURCE_ADAPTERS[type] : undefined;
-    if (!adapter || kind === 'other') {
+    const moduleAddress = typeof entry.module_address === 'string' ? entry.module_address : '';
+    const resName = typeof entry.name === 'string' ? entry.name : null;
+    const defaults = adapter
+      ? resolveProviderDefaults(config, adapter.terraformProvider ?? adapter.provider, moduleAddress, type, resName)
+      : null;
+    if (!adapter || kind === 'other' || adapter.applies?.(defaults) === false) {
       uncoveredCounts.set(type, (uncoveredCounts.get(type) ?? 0) + 1);
       continue;
     }
 
-    const moduleAddress = typeof entry.module_address === 'string' ? entry.module_address : '';
-    const resName = typeof entry.name === 'string' ? entry.name : null;
-    const providerKey = adapter.provider === 'hetzner' ? 'hcloud' : adapter.provider;
-    const defaults = resolveProviderDefaults(config, providerKey, moduleAddress, type, resName);
-
     const before =
       kind === 'create'
         ? null
-        : adapter.extract(change.before, change.before_sensitive, undefined, defaults);
+        : adapter.extract(change.before, change.before_sensitive, undefined, defaults, flavours);
     const after =
       kind === 'delete'
         ? null
-        : adapter.extract(change.after, change.after_sensitive, change.after_unknown, defaults);
+        : adapter.extract(change.after, change.after_sensitive, change.after_unknown, defaults, flavours);
 
-    if (before && after && !before.reason && !after.reason && before.size === after.size && before.region === after.region) continue;
+    if (before && after && !before.reason && !after.reason && before.size === after.size && before.region === after.region
+      && before.hourly === after.hourly) continue;
 
     servers.push({
       address: entry.address.trim(),

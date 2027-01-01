@@ -88,21 +88,28 @@ Reads the JSON output of `terraform show -json` and prices server changes (`crea
 
 - Supported server resources: `hcloud_server` (Hetzner), `digitalocean_droplet`
   (DigitalOcean), `vultr_instance` (Vultr), `linode_instance` (Linode),
-  `scaleway_instance_server` (Scaleway), and `aws_instance` (AWS EC2).
-- OVH Public Cloud resources (`ovh_cloud_instance`, `ovh_cloud_project_instance`) use
-  opaque `flavor_id` UUIDs instead of flavor names in the plan JSON, so they are listed
-  under **Not covered**.
+  `scaleway_instance_server` (Scaleway), `aws_instance` (AWS EC2), and OVHcloud Public Cloud
+  (`ovh_cloud_instance`, `ovh_cloud_project_instance`, and `openstack_compute_instance_v2`
+  when the provider block sets `auth_url` to OVHcloud's `auth.cloud.ovh.net` or `.us`).
+- OVHcloud's own resources carry only an opaque `flavor_id`. Look it up with a flavor data
+  source (`ovh_cloud_instance_flavors`, `ovh_cloud_instance_flavor` or
+  `ovh_cloud_project_flavors`) and its name is in the plan, so the server is priced. A
+  hard-coded id prints `not priced (flavor name not in the plan)`.
+- OVHcloud servers are priced by the hour for 730 hours, unless the plan sets
+  `billing_period = "monthly"`. For its older sizes (`b2`, `c2`, `r2`, `d2`) the monthly plan
+  costs less.
 - Other changed resources (volumes, load balancers, S3 buckets, networks, etc.) are
   listed by type and count under **Not covered**; storage and traffic usage are not
   invented from a plan.
 - Any size or region known only after apply, marked sensitive, or missing from the
   catalogue is listed as `not priced` and never counted as `0`; the total is marked
   incomplete.
-- For each created or grown server, lists up to 3 cheaper confirmed in-stock plans in
-  the same continent with at least the same vCPU and memory, same CPU architecture, and
+- For each created or grown server, lists up to 3 cheaper confirmed in-stock plans, each
+  from another provider, in the same continent with at least the same vCPU and memory, same CPU architecture, and
   same dedicated/shared kind, with measured Geekbench 6 scores where present.
-- Reads only resource address, type, size, and region from `resource_changes` (plus
-  constant provider default `region`/`zone` for AWS and Scaleway). Other fields such as
+- Reads only resource address, type, size, region, and billing period from
+  `resource_changes`, constant provider defaults (`region`, `zone`, `auth_url`), and the
+  flavor ids and names that data sources looked up. Other fields such as
   `user_data`, `variables`, and sensitive attributes are ignored and never printed.
 
 ## GitHub Action

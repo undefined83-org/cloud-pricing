@@ -2,6 +2,7 @@ import { fetchOffers, type FetchOffersOptions } from './api.ts';
 import {
   compareNumbers,
   diffDecimals,
+  hourlyMonthlyTotal,
   offerBenchmark,
   offerMonthlyTotal,
   sumDecimals,
@@ -49,6 +50,8 @@ export interface PricedSide {
   offer: Offer;
   monthlyEur: number;
   monthlyFormatted: string;
+  /** Priced by the hour, which can differ from the monthly plan the site shows. */
+  hourly: boolean;
 }
 
 export interface UnpricedSide {
@@ -198,7 +201,7 @@ export async function pricePlanDiff(
         reason: 'not in catalogue',
       };
     }
-    const price = offerMonthlyTotal(match);
+    const price = spec.hourly ? hourlyMonthlyTotal(match) : offerMonthlyTotal(match);
     if (price.amount === null || price.currency !== 'EUR') {
       return {
         status: 'unpriced',
@@ -214,6 +217,7 @@ export async function pricePlanDiff(
       offer: match,
       monthlyEur: price.amount,
       monthlyFormatted: price.formatted,
+      hourly: spec.hourly === true,
     };
   }
 
@@ -245,12 +249,13 @@ export async function pricePlanDiff(
 
     eligible.sort((a, b) => compareNumbers(a.monthlyEur, b.monthlyEur));
 
-    const seenPlans = new Set<string>();
+    // One plan a provider, its cheapest: three sizes of one company are not three alternatives.
+    const seenProviders = new Set<string>();
     const picked: CheaperAlternative[] = [];
     for (const item of eligible) {
-      const planKey = `${item.offer.provider.toLowerCase()}\0${typeSlug(item.offer.typeName)}`;
-      if (seenPlans.has(planKey)) continue;
-      seenPlans.add(planKey);
+      const provider = item.offer.provider.toLowerCase();
+      if (seenProviders.has(provider)) continue;
+      seenProviders.add(provider);
       const savings = diffDecimals(target.monthlyEur, item.monthlyEur);
       const bench = offerBenchmark(item.offer);
       picked.push({

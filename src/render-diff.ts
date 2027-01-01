@@ -244,7 +244,7 @@ function mdPlanLabel(side: ServerSide | null, origin: string): string {
   if (side.status === 'priced') {
     const label = `${escapeMarkdown(side.offer.providerName)} ${escapeMarkdown(side.offer.typeName)}`;
     const url = safeMarkdownUrl(offerUrl(side.offer, origin));
-    return `[${label}](${url}) (${escapeMarkdown(side.offer.regionCode)})`;
+    return `[${label}](${url}) (${escapeMarkdown(side.offer.regionCode)}${side.hourly ? ', billed hourly' : ''})`;
   }
   const size = escapeMarkdown(side.size ?? 'unknown');
   const region = escapeMarkdown(side.region ?? 'unknown');
@@ -376,7 +376,7 @@ function textSide(side: ServerSide | null): string {
   if (side === null) return '-';
   if (side.status === 'priced') {
     const name = `${sanitizeTerminal(side.offer.providerName)} ${sanitizeTerminal(side.offer.typeName)}`;
-    return `${name} (${sanitizeTerminal(side.offer.regionCode)}): ${side.monthlyFormatted} EUR`;
+    return `${name} (${sanitizeTerminal(side.offer.regionCode)}${side.hourly ? ', billed hourly' : ''}): ${side.monthlyFormatted} EUR`;
   }
   const size = sanitizeTerminal(side.size ?? 'unknown');
   const region = sanitizeTerminal(side.region ?? 'unknown');
