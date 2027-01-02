@@ -14,7 +14,10 @@ const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
 const spec = JSON.parse(await readFile(specPath, 'utf8'));
 
 const offersGet = spec.paths['/api/offers'].get;
-const offersResponseSchema = offersGet.responses['200'].content['application/json'].schema;
+const offersResponseSpec = offersGet.responses['200'].content['application/json'].schema;
+// Newer than the oldest server this CLI talks to, so an answer without it is still a good one.
+const ADDED_LATER = ['nextCursor'];
+const offersResponseSchema = { ...offersResponseSpec, required: offersResponseSpec.required.filter((k) => !ADDED_LATER.includes(k)) };
 const sizeParam = offersGet.parameters.find((p) => p.name === 'size');
 const apiPageSizes = sizeParam.schema.enum;
 const apiOrigin = spec.servers[0].url;

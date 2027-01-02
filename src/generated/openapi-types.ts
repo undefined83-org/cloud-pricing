@@ -156,6 +156,7 @@ export type OffersResponse = {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor?: string | null;
   offers: Offer[];
 };
 

@@ -290,6 +290,7 @@ export const OFFERS_RESPONSE_SCHEMA = {
         "total": { "type": "integer" },
         "page": { "type": "integer" },
         "pageSize": { "type": "integer" },
+        "nextCursor": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
         "offers": { "type": "array", "items": { "$ref": "#/components/schemas/Offer" } }
     },
     "required": ["filters", "total", "page", "pageSize", "offers"]
